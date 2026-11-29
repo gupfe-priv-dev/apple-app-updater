@@ -50,7 +50,18 @@ if (cd "$DIR" 2>/dev/null && git describe --exact-match --tags HEAD >/dev/null 2
     # branch to match its config against) and returns "--no-branch-" instead.
     VERSION="${TAG#v}"
 elif command -v gitversion >/dev/null 2>&1; then
-    VERSION=$(cd "$DIR" && gitversion /showvariable SemVer 2>/dev/null | tail -1)
+    # GitVersion 7 (brew upgraded to 7.0.1 on 2026-11-24) rewrote the CLI:
+    # `--output json --show-variable SemVer` replaced `/showvariable SemVer`,
+    # and it refuses a v6 GitVersion.yml outright ("Run 'gitversion config
+    # migrate'"). Under `set -e` the failing command substitution killed the
+    # whole build before the fallback below could run — a version helper
+    # changing its flags must never stop the app from building. Try both
+    # spellings, accept only something that looks like a version, and let the
+    # tag-based fallback handle every other outcome.
+    _gv() { (cd "$DIR" && gitversion "$@" 2>/dev/null) | tail -1 \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+' || true; }
+    VERSION=$(_gv --output json --show-variable SemVer)
+    [[ -n "$VERSION" ]] || VERSION=$(_gv /showvariable SemVer)
 fi
 if [[ -z "${VERSION:-}" || "$VERSION" == *"no-branch"* ]]; then
     # No GitVersion (or it couldn't tell): bump the patch by hand and count the
