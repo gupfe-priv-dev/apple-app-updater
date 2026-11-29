@@ -197,6 +197,46 @@ struct BrewCasksTool: Tool {
         // that very line. GIMP 3.2.6 was on disk and up to date while this app
         // recorded it as failed and flagged it for next time. A cask brew no
         // longer lists as outdated was upgraded, whatever it said on the way.
+        var unsettled: [String] = []
+        var statuses: [String: String] = [:]
+        if !ctx.isCancelled {
+            let after = await ctx.capture(["brew", "outdated", "--cask", "--greedy", "--quiet"]).output
+            let stillOutdated = Set(after.split(separator: "\n")
+                .map { String($0).trimmingCharacters(in: .whitespaces) }
+                .filter { Self.isCaskToken($0) })
+
+            // The mirror image of the rescue below: brew said the upgrade
+            // worked, and the cask is outdated anyway. That happens when a cask
+            // points at an unversioned URL and its declared version runs ahead
+            // of the binary actually served — nvidia-geforce-now claimed
+            // 2.0.90.141 while GeForceNOW-release.dmg held 2.0.90.138. brew
+            // compares the installed bundle against the cask version, so each
+            // run reinstalls the same build and finds it outdated again. The
+            // loop cannot converge, and reporting "✓ done" every time taught
+            // the user to distrust the whole list.
+            for token in tokens where !failed.contains(token) && stillOutdated.contains(token) {
+                unsettled.append(token)
+                let detail = await Self.versionMismatch(token, ctx)
+                ctx.line("")
+                if let d = detail {
+                    ctx.line("⚠ \(token): installed \(d.actual), but the cask says \(d.latest).")
+                    ctx.line("  The download it points at ships \(d.actual), so brew will keep")
+                    ctx.line("  offering this upgrade and keep reinstalling the same build.")
+                    statuses[token] = "◷ cask ships \(d.actual)"
+                } else {
+                    ctx.line("⚠ \(token): upgraded, yet brew still lists it as outdated.")
+                    ctx.line("  It will be offered again on every run.")
+                    statuses[token] = "◷ won't settle"
+                }
+                ctx.line("  This is the cask's problem, not yours — nothing here can fix it.")
+                if await ctx.ask("\(token) can't settle: brew reinstalls the same build every "
+                                 + "run. Stop offering it? (Settings → Hidden items to undo)") {
+                    Settings.exclude(id, token)
+                    ctx.line("  → hidden. Unhide it in Settings → Hidden items.")
+                }
+            }
+        }
+
         if !failed.isEmpty, !ctx.isCancelled {
             let after = await ctx.capture(["brew", "outdated", "--cask", "--greedy", "--quiet"]).output
             let stillOutdated = Set(after.split(separator: "\n")
@@ -255,9 +295,14 @@ struct BrewCasksTool: Tool {
                 tokens.count == 1
                     ? "\(failed[0]) failed to upgrade"
                     : "all \(tokens.count) cask upgrades failed: \(failed.joined(separator: ", "))",
-                failedItems: failed, skippedItems: skipped)
+                failedItems: failed, skippedItems: skipped, itemStatuses: statuses)
         }
-        return InstallOutcome(.ok, nil, failedItems: failed, skippedItems: skipped)
+        // A cask that can't settle is neither updated nor failed: brew did what
+        // it was asked, the result just isn't what the cask promised. Listing it
+        // as skipped keeps the row honest — and keeps it out of the success
+        // history, which would otherwise record a win on every single run.
+        return InstallOutcome(.ok, nil, failedItems: failed,
+                              skippedItems: skipped + unsettled, itemStatuses: statuses)
     }
 
     // MARK: running apps ──────────────────────────────────────────────────
@@ -377,6 +422,33 @@ struct BrewCasksTool: Tool {
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
         return !runningAppBundleNames().contains(bundle)
+    }
+
+    /// What the cask promises versus what is actually on disk afterwards.
+    /// Returns nil when either can't be read, so the caller falls back to a
+    /// plainer message rather than inventing numbers.
+    private static func versionMismatch(_ token: String, _ ctx: RunContext)
+        async -> (latest: String, actual: String)? {
+        let json = await ctx.capture(["brew", "info", "--cask", "--json=v2", token]).output
+        guard let data = json.data(using: .utf8),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let cask = (root["casks"] as? [[String: Any]])?.first,
+              let latest = cask["version"] as? String else { return nil }
+
+        // The App artifact names the bundle; without it we don't know what to
+        // read on disk.
+        var appName: String?
+        for artifact in (cask["artifacts"] as? [[String: Any]] ?? []) {
+            if let apps = artifact["app"] as? [Any], let first = apps.first as? String {
+                appName = first
+                break
+            }
+        }
+        guard let appName,
+              let actual = Plist.value("/Applications/\(appName)/Contents/Info.plist",
+                                       "CFBundleShortVersionString"),
+              actual != latest else { return nil }
+        return (latest, actual)
     }
 
     /// Reopen the apps we quit before upgrading.
