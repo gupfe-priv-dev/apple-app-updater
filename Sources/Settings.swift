@@ -48,14 +48,24 @@ enum Settings {
         var s = excludedItems
         s.insert(excludeKeyFor(toolID, token))
         excludedItems = s
-        NotificationCenter.default.post(name: .excludedItemsChanged, object: nil)
+        // Delivered on the main thread, always. Observers of this redraw the
+        // table, and NotificationCenter calls back on whatever thread posted:
+        // a tool hiding an item from its own background context reloaded an
+        // NSTableView off the main thread and AppKit aborted the app the
+        // instant the user answered "Yes" to "stop offering this?".
+        postExcludedChanged()
     }
 
     static func unexclude(_ entry: String) {
         var s = excludedItems
         s.remove(entry)
         excludedItems = s
-        NotificationCenter.default.post(name: .excludedItemsChanged, object: nil)
+        // Delivered on the main thread, always. Observers of this redraw the
+        // table, and NotificationCenter calls back on whatever thread posted:
+        // a tool hiding an item from its own background context reloaded an
+        // NSTableView off the main thread and AppKit aborted the app the
+        // instant the user answered "Yes" to "stop offering this?".
+        postExcludedChanged()
     }
 
     // MARK: behaviour ────────────────────────────────────────────────────
@@ -139,6 +149,17 @@ enum Settings {
     static var downloadConnectTimeout: Int {
         get { defaults.object(forKey: dlConnectKey) as? Int ?? 15 }
         set { defaults.set(newValue, forKey: dlConnectKey); CurlConfig.write() }
+    }
+
+
+    private static func postExcludedChanged() {
+        if Thread.isMainThread {
+            NotificationCenter.default.post(name: .excludedItemsChanged, object: nil)
+        } else {
+            DispatchQueue.main.async {
+                NotificationCenter.default.post(name: .excludedItemsChanged, object: nil)
+            }
+        }
     }
 
     // MARK: layout ───────────────────────────────────────────────────────

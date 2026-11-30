@@ -231,7 +231,10 @@ struct BrewCasksTool: Tool {
                 ctx.line("  This is the cask's problem, not yours — nothing here can fix it.")
                 if await ctx.ask("\(token) can't settle: brew reinstalls the same build every "
                                  + "run. Stop offering it? (Settings → Hidden items to undo)") {
-                    Settings.exclude(id, token)
+                    // A tool runs off the main actor; Settings posts to the
+                    // main thread itself, but hop anyway so the write and the
+                    // redraw stay ordered.
+                    await MainActor.run { Settings.exclude(id, token) }
                     ctx.line("  → hidden. Unhide it in Settings → Hidden items.")
                 }
             }
