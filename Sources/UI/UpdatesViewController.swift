@@ -832,6 +832,21 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
         refreshCounts()
     }
 
+    /// True when a manager offers the version that is already installed.
+    ///
+    /// Deliberately narrow. Both sides must be present and equal, and an
+    /// opaque version is never treated as proof: a cask with `version :latest`
+    /// reports "latest" on both sides while the download behind it really does
+    /// change, so equality there says nothing at all.
+    static func isNoChange(_ item: UpdateItem) -> Bool {
+        guard let current = item.current?.trimmingCharacters(in: .whitespaces),
+              let latest = item.latest?.trimmingCharacters(in: .whitespaces),
+              !current.isEmpty, !latest.isEmpty,
+              current.caseInsensitiveCompare("latest") != .orderedSame
+        else { return false }
+        return current == latest
+    }
+
     /// Redraw one row in place. A full reloadData per package would reset the
     /// table's scroll and flicker every row to show one change.
     private func reloadRow(_ i: Int) {
@@ -850,7 +865,20 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
         switch result.state {
         case .hasUpdates:
             var hidden = 0
+            var noChange: [String] = []
             for item in result.items {
+                // "Upgrade 2.0.90.141 to 2.0.90.141" is not an upgrade. Any
+                // manager can produce one: nvidia-geforce-now did it on every
+                // run for weeks, because the cask declared a version the
+                // download never contained, so brew reinstalled the same build
+                // and found it outdated again. Caught here rather than in one
+                // tool, since nothing about it is Homebrew-specific — and
+                // caught before the run, which is the difference between a
+                // skipped row and a 900 MB reinstall that changes nothing.
+                if Self.isNoChange(item) {
+                    noChange.append(item.name)
+                    continue
+                }
                 let row = UpdateRow(toolIndex: index, toolID: tool.id,
                                     managerLabel: tool.title, item: item,
                                     targetable: tool.supportsTargetedInstall)
@@ -861,9 +889,18 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
                     rows.append(row)
                 }
             }
-            var note = "   \(result.items.count) update\(result.items.count == 1 ? "" : "s") available"
+            let offered = result.items.count - noChange.count
+            var note = "   \(offered) update\(offered == 1 ? "" : "s") available"
             if hidden > 0 { note += " (\(hidden) hidden)" }
             console.writeNote(note)
+            if !noChange.isEmpty {
+                // Said out loud rather than filtered away silently: an item
+                // that vanishes without explanation is the kind of thing that
+                // makes a user stop trusting the list.
+                console.writeNote("   – \(noChange.count) offered the version already "
+                                  + "installed, so there is nothing to do: "
+                                  + noChange.joined(separator: ", "))
+            }
         case .upToDate:
             console.writeNote("   ✓ up to date")
         case .unknown:
