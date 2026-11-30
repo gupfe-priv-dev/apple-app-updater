@@ -68,6 +68,11 @@ struct InstallOutcome {
     /// were never attempted, so they must not be recorded either way — and
     /// certainly not reported as updated.
     var skippedItems: [String]
+    /// Tokens the manager did the work for and reported done, while the
+    /// installed version stayed exactly where it was. Neither updated nor
+    /// failed: the attempt was carried out and achieved nothing, which is worth
+    /// remembering so the same offer isn't made again next run.
+    var ineffectiveItems: [String]
     /// What to show in the Status column for a token, when "skipped" would be
     /// wrong. An iPhone app wasn't skipped — the App Store is the only thing
     /// that can update it — and saying "skipped" reads as though the app chose
@@ -76,9 +81,10 @@ struct InstallOutcome {
 
     init(_ state: State, _ message: String? = nil,
          failedItems: [String] = [], skippedItems: [String] = [],
-         itemStatuses: [String: String] = [:]) {
+         ineffectiveItems: [String] = [], itemStatuses: [String: String] = [:]) {
         self.state = state; self.message = message
         self.failedItems = failedItems; self.skippedItems = skippedItems
+        self.ineffectiveItems = ineffectiveItems
         self.itemStatuses = itemStatuses
     }
 

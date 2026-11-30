@@ -380,6 +380,7 @@ final class SettingsPane: NSViewController {
 
     private func maintenanceGrid() -> NSGridView {
         let failures = History.failureCount
+        let ineffective = AttemptHistory.suppressedCount()
         let declined = Registry.declinedCasks().count
 
         return NSGridView(views: [
@@ -390,6 +391,15 @@ final class SettingsPane: NSViewController {
                            button: "Clear All", action: #selector(clearHistory),
                            enabled: failures > 0),
                 note("A flagged package arrives unchecked after its update failed"),
+            ]),
+            row("Ineffective Updates:", [
+                statusLine(ineffective == 0 ? .good : .neutral,
+                           ineffective == 0 ? "None — every update so far has stuck"
+                                            : "\(ineffective) update\(ineffective == 1 ? "" : "s") won't be offered again",
+                           button: "Try Again", action: #selector(clearAttempts),
+                           enabled: ineffective > 0),
+                note("An update the manager carried out while the installed version never moved"),
+                note("Offered again on its own once either version changes, or after two weeks"),
             ]),
             row("Declined Casks:", [
                 statusLine(.neutral,
@@ -574,6 +584,11 @@ final class SettingsPane: NSViewController {
 
     @objc private func clearHistory() {
         History.clearAll()
+        rebuild()
+    }
+
+    @objc private func clearAttempts() {
+        AttemptHistory.clearAll()
         rebuild()
     }
 

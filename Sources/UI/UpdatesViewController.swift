@@ -866,6 +866,7 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
         case .hasUpdates:
             var hidden = 0
             var noChange: [String] = []
+            var ineffective: [String] = []
             for item in result.items {
                 // "Upgrade 2.0.90.141 to 2.0.90.141" is not an upgrade. Any
                 // manager can produce one: nvidia-geforce-now did it on every
@@ -879,6 +880,17 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
                     noChange.append(item.name)
                     continue
                 }
+                // The offers that look real and aren't. A previous run was
+                // asked for exactly this from → to, did the work, reported
+                // success, and the installed version is still the same — so
+                // the manager is offering the same nothing again. Held back
+                // until either version moves (or the fortnight is up, in case
+                // the artifact behind an unversioned URL has caught up).
+                if let prior = AttemptHistory.ineffective(tool: tool.id, token: item.token,
+                                                          from: item.current, to: item.latest) {
+                    ineffective.append("\(item.name) (\(AttemptHistory.noteText(for: prior)))")
+                    continue
+                }
                 let row = UpdateRow(toolIndex: index, toolID: tool.id,
                                     managerLabel: tool.title, item: item,
                                     targetable: tool.supportsTargetedInstall)
@@ -889,7 +901,7 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
                     rows.append(row)
                 }
             }
-            let offered = result.items.count - noChange.count
+            let offered = result.items.count - noChange.count - ineffective.count
             var note = "   \(offered) update\(offered == 1 ? "" : "s") available"
             if hidden > 0 { note += " (\(hidden) hidden)" }
             console.writeNote(note)
@@ -900,6 +912,12 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
                 console.writeNote("   – \(noChange.count) offered the version already "
                                   + "installed, so there is nothing to do: "
                                   + noChange.joined(separator: ", "))
+            }
+            if !ineffective.isEmpty {
+                console.writeNote("   – \(ineffective.count) already updated once without "
+                                  + "anything changing, so not offered again: "
+                                  + ineffective.joined(separator: ", "))
+                console.writeNote("     (Settings → Ineffective Updates to try them anyway)")
             }
         case .upToDate:
             console.writeNote("   ✓ up to date")
@@ -946,7 +964,12 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
         // Deliberately not attempted this run — neither a success nor a
         // failure, so nothing is recorded and the row stays tickable.
         let skipped = Set(outcome.skippedItems)
-        for item in items where !skipped.contains(item.token) {
+        // Attempted, reported done, and the installed version never moved. Not
+        // a success (nothing changed) and not a failure (nothing went wrong),
+        // so it is recorded as the attempt it was and kept out of both verdicts.
+        let ineffective = Set(outcome.ineffectiveItems)
+        for item in items where !skipped.contains(item.token)
+                                && !ineffective.contains(item.token) {
             let ok: Bool
             switch outcome.state {
             case .ok:                       ok = !failed.contains(item.token)
@@ -955,6 +978,16 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
             }
             if !stopped {
                 History.record(tool: toolID, token: item.token, ok: ok, exitCode: ok ? 0 : 1)
+                if ok {
+                    // What this attempt was asked to change. If a later scan
+                    // offers the same from → to again, the attempt achieved
+                    // nothing and the offer won't be made a second time.
+                    // Failures are deliberately not recorded here: those come
+                    // back flagged and retryable, because retrying a broken
+                    // download often works.
+                    AttemptHistory.record(tool: toolID, token: item.token,
+                                          from: item.current, to: item.latest)
+                }
             }
             if let row = rows.first(where: { $0.toolID == toolID && $0.token == item.token }) {
                 // A stopped item stays selectable — it was never tried, so it
@@ -971,6 +1004,18 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
         for row in rows where row.toolID == toolID
             && (row.status == "… queued" || row.status == "⟳ updating…") {
             row.status = ""
+        }
+
+        for item in items where ineffective.contains(item.token) {
+            if !stopped {
+                AttemptHistory.record(tool: toolID, token: item.token,
+                                      from: item.current, to: item.latest)
+            }
+            if let row = rows.first(where: { $0.toolID == toolID && $0.token == item.token }) {
+                row.didSucceed = false
+                row.status = outcome.itemStatuses[item.token] ?? "◷ nothing changed"
+                row.isSelected = false
+            }
         }
 
         for token in outcome.skippedItems {

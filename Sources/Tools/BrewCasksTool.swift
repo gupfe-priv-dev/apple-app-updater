@@ -229,14 +229,12 @@ struct BrewCasksTool: Tool {
                     statuses[token] = "◷ won't settle"
                 }
                 ctx.line("  This is the cask's problem, not yours — nothing here can fix it.")
-                if await ctx.ask("\(token) can't settle: brew reinstalls the same build every "
-                                 + "run. Stop offering it? (Settings → Hidden items to undo)") {
-                    // A tool runs off the main actor; Settings posts to the
-                    // main thread itself, but hop anyway so the write and the
-                    // redraw stay ordered.
-                    await MainActor.run { Settings.exclude(id, token) }
-                    ctx.line("  → hidden. Unhide it in Settings → Hidden items.")
-                }
+                // No question to answer. Asking the user to hide it put the
+                // decision on them every single run, and hiding is the wrong
+                // instrument anyway: a hidden cask stays hidden after the cask
+                // is fixed. The attempt is recorded instead, which holds this
+                // one offer back and lets any changed offer straight through.
+                ctx.line("  Recorded — this exact upgrade won't be offered again for two weeks.")
             }
         }
 
@@ -298,14 +296,16 @@ struct BrewCasksTool: Tool {
                 tokens.count == 1
                     ? "\(failed[0]) failed to upgrade"
                     : "all \(tokens.count) cask upgrades failed: \(failed.joined(separator: ", "))",
-                failedItems: failed, skippedItems: skipped, itemStatuses: statuses)
+                failedItems: failed, skippedItems: skipped,
+                ineffectiveItems: unsettled, itemStatuses: statuses)
         }
         // A cask that can't settle is neither updated nor failed: brew did what
-        // it was asked, the result just isn't what the cask promised. Listing it
-        // as skipped keeps the row honest — and keeps it out of the success
-        // history, which would otherwise record a win on every single run.
-        return InstallOutcome(.ok, nil, failedItems: failed,
-                              skippedItems: skipped + unsettled, itemStatuses: statuses)
+        // it was asked, the result just isn't what the cask promised. Reported
+        // as ineffective rather than skipped — it keeps the row honest, keeps it
+        // out of the success history, which would otherwise record a win on
+        // every single run, and is what the offer memory keys on.
+        return InstallOutcome(.ok, nil, failedItems: failed, skippedItems: skipped,
+                              ineffectiveItems: unsettled, itemStatuses: statuses)
     }
 
     // MARK: running apps ──────────────────────────────────────────────────
