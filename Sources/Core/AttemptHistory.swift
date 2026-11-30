@@ -33,18 +33,46 @@ enum AttemptHistory {
         var when: Date
         /// How often this same offer has now been tried.
         var tries: Int
+        /// Known to achieve nothing, rather than merely attempted: the manager
+        /// reported the work done while the installed version stayed put, or a
+        /// later scan offered the very same thing again.
+        ///
+        /// Every non-failing attempt is recorded, because the proof usually
+        /// only arrives with the next scan — but most of those records belong
+        /// to updates that worked perfectly and are kept only to recognise a
+        /// repeat. Counting those as held-back updates would put a number in
+        /// Settings after every successful run. Optional so a store written
+        /// before this field still reads.
+        var proven: Bool?
     }
 
-    /// How long an ineffective offer stays suppressed before one retry is let
-    /// through.
+    private static let day: TimeInterval = 24 * 60 * 60
+
+    /// How long this offer stays held back before one retry is let through.
     ///
-    /// Not a permanent block, because the one thing that makes these offers
-    /// ineffective — a declared version that runs ahead of the artifact behind
-    /// an unversioned URL — is also fixed without either version changing. The
-    /// vendor ships the build the cask has been claiming all along and the
-    /// upgrade starts working, with nothing in the offer to signal it. So the
-    /// list stays quiet for a fortnight and then tries once more.
-    static let retryAfter: TimeInterval = 14 * 24 * 60 * 60
+    /// Not a permanent block, because the thing that makes an offer ineffective
+    /// is also fixed without either version changing: a vendor ships the build
+    /// its cask has been claiming all along, or the App Store starts handing
+    /// out a version it was only advertising. Nothing in the offer signals it,
+    /// so the only way to find out is to try again.
+    ///
+    /// The wait doubles each time, because the two cases resolve on completely
+    /// different timescales and the record is the only thing that can tell them
+    /// apart. An App Store rollout catching up with its own advertisement takes
+    /// days, so the first retry comes after a week. A cask whose declared
+    /// version runs ahead of an unversioned download stayed broken for weeks
+    /// (nvidia-geforce-now), and each retry there costs a 900 MB reinstall that
+    /// changes nothing — so it backs off to monthly rather than repeating a
+    /// pointless download 26 times a year.
+    static func retryDelay(tries: Int) -> TimeInterval {
+        let steps = min(max(tries, 1) - 1, 3)        // 7, 14, 28, 56 days
+        return 7 * day * pow(2, Double(steps))
+    }
+
+    /// Records are dropped well after their last retry window: a package that
+    /// updates cleanly every month leaves one behind each time, and none of
+    /// them can hold anything back once their version has moved on.
+    private static let forgetAfter: TimeInterval = 90 * day
 
     /// Directory holding the store. A var so a test can point it at a temp dir
     /// instead of the real Application Support folder.
@@ -70,13 +98,6 @@ enum AttemptHistory {
         cache = loaded
         return loaded
     }
-
-    /// Entries this old can no longer hold anything back, and most of them
-    /// never did — a package that updates cleanly every month leaves one behind
-    /// each time. Dropped generously late rather than at `retryAfter`, so an
-    /// offer that comes back after its retry still knows it has been tried
-    /// before and can say how often.
-    private static let forgetAfter: TimeInterval = 4 * retryAfter
 
     private static func save(_ map: [String: Attempt]) {
         var map = map
@@ -104,16 +125,29 @@ enum AttemptHistory {
     /// nothing to compare a later offer against, and an identical pair is
     /// already filtered before any attempt happens.
     static func record(tool: String, token: String, from: String?, to: String?,
-                       when: Date = Date()) {
+                       proven: Bool = false, when: Date = Date()) {
         let f = clean(from), t = clean(to)
         guard !f.isEmpty, !t.isEmpty, f != t else { return }
         var map = load()
         let k = key(tool, token)
         if let prior = map[k], prior.from == f, prior.to == t {
-            map[k] = Attempt(from: f, to: t, when: when, tries: prior.tries + 1)
+            map[k] = Attempt(from: f, to: t, when: when, tries: prior.tries + 1,
+                             proven: proven || prior.proven == true)
         } else {
-            map[k] = Attempt(from: f, to: t, when: when, tries: 1)
+            map[k] = Attempt(from: f, to: t, when: when, tries: 1, proven: proven)
         }
+        save(map)
+    }
+
+    /// Mark a remembered offer as proven ineffective. Called when a scan holds
+    /// one back: the manager offering the identical from → to a second time is
+    /// itself the proof that the first attempt achieved nothing.
+    static func confirm(tool: String, token: String) {
+        var map = load()
+        let k = key(tool, token)
+        guard var a = map[k], a.proven != true else { return }
+        a.proven = true
+        map[k] = a
         save(map)
     }
 
@@ -130,7 +164,7 @@ enum AttemptHistory {
         guard !f.isEmpty, !t.isEmpty,
               let a = load()[key(tool, token)],
               a.from == f, a.to == t,
-              now.timeIntervalSince(a.when) < retryAfter
+              now.timeIntervalSince(a.when) < retryDelay(tries: a.tries)
         else { return nil }
         return a
     }
@@ -144,9 +178,13 @@ enum AttemptHistory {
 
     static func clearAll() { save([:]) }
 
-    /// How many items are currently held back.
+    /// How many offers are currently held back — the ones known to achieve
+    /// nothing and still inside their own retry window. Records of updates that
+    /// worked are not held back and are not counted.
     static func suppressedCount(now: Date = Date()) -> Int {
-        load().values.filter { now.timeIntervalSince($0.when) < retryAfter }.count
+        load().values.filter {
+            $0.proven == true && now.timeIntervalSince($0.when) < retryDelay(tries: $0.tries)
+        }.count
     }
 
     /// "tried twice, last 3 days ago" — the reason, in the console and the

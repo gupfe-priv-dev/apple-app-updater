@@ -186,6 +186,14 @@ struct MasTool: Tool {
             // the upgrade exits cleanly having re-downloaded what was already
             // installed. Reporting that as updated would park the app in the
             // list for good, offered on every scan and never changing.
+            //
+            // AttemptHistory would catch it one scan later, from the offer
+            // coming back unchanged. This check is still worth its two `mas
+            // list` calls (0.1s each): it is the difference between the run
+            // that attempts the ghost saying "✓ updated" and saying what
+            // actually happened. The cask tool re-checks `brew outdated` after
+            // an upgrade for the same reason — the in-run verdict and the
+            // cross-run memory answer different questions.
             if status == 0, let before, let after, before == after {
                 ctx.line("   ⊘ the store delivered \(after) again — not yet available for this Mac")
                 stalled.append(item.token)
@@ -222,9 +230,13 @@ struct MasTool: Tool {
         if attempted > 0 && failed.count == attempted {
             return InstallOutcome(.failed, "mas upgrade failed for every app it could update",
                                   failedItems: failed, skippedItems: deferred,
-                                  itemStatuses: statuses)
+                                  ineffectiveItems: stalled, itemStatuses: statuses)
         }
-        return InstallOutcome(.ok, nil, failedItems: failed,
-                              skippedItems: deferred + stalled, itemStatuses: statuses)
+        // Stalled apps are reported as ineffective, not skipped: the upgrade
+        // was carried out and changed nothing, which is exactly what the offer
+        // memory keys on. As "skipped" they were never recorded, so the store
+        // offered the same ghost again on every single scan.
+        return InstallOutcome(.ok, nil, failedItems: failed, skippedItems: deferred,
+                              ineffectiveItems: stalled, itemStatuses: statuses)
     }
 }

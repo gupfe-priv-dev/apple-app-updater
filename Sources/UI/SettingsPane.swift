@@ -399,7 +399,8 @@ final class SettingsPane: NSViewController {
                            button: "Try Again", action: #selector(clearAttempts),
                            enabled: ineffective > 0),
                 note("An update the manager carried out while the installed version never moved"),
-                note("Offered again on its own once either version changes, or after two weeks"),
+                note("Offered again on its own once either version changes, or after a week"),
+                note("Each retry that changes nothing again doubles the wait, up to two months"),
             ]),
             row("Declined Casks:", [
                 statusLine(.neutral,

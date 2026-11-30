@@ -888,6 +888,9 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
                 // the artifact behind an unversioned URL has caught up).
                 if let prior = AttemptHistory.ineffective(tool: tool.id, token: item.token,
                                                           from: item.current, to: item.latest) {
+                    // The identical offer coming back is the proof: whatever
+                    // the earlier attempt did, it did not move this package.
+                    AttemptHistory.confirm(tool: tool.id, token: item.token)
                     ineffective.append("\(item.name) (\(AttemptHistory.noteText(for: prior)))")
                     continue
                 }
@@ -1008,8 +1011,10 @@ final class UpdatesViewController: NSViewController, CoordinatorHost {
 
         for item in items where ineffective.contains(item.token) {
             if !stopped {
+                // proven: the tool watched this one happen and saw nothing
+                // change, so it doesn't take a second scan to establish it.
                 AttemptHistory.record(tool: toolID, token: item.token,
-                                      from: item.current, to: item.latest)
+                                      from: item.current, to: item.latest, proven: true)
             }
             if let row = rows.first(where: { $0.toolID == toolID && $0.token == item.token }) {
                 row.didSucceed = false

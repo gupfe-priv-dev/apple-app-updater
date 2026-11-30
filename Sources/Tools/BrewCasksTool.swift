@@ -234,7 +234,8 @@ struct BrewCasksTool: Tool {
                 // instrument anyway: a hidden cask stays hidden after the cask
                 // is fixed. The attempt is recorded instead, which holds this
                 // one offer back and lets any changed offer straight through.
-                ctx.line("  Recorded — this exact upgrade won't be offered again for two weeks.")
+                ctx.line("  Recorded — this exact upgrade won't be offered again for a week,")
+                ctx.line("  and longer each time a retry changes nothing either.")
             }
         }
 
