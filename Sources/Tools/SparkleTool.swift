@@ -185,6 +185,10 @@ final class Appcast: NSObject, XMLParserDelegate {
     private var bestURL: String?
     // current <item> state
     private var inItem = false
+    /// Inside <sparkle:deltas>. Its enclosures are binary patches against one
+    /// specific older build, not something we can install — and they follow the
+    /// full archive, so reading them would overwrite its URL.
+    private var inDeltas = false
     private var encURL: String?
     private var encShort: String?, encVersion: String?
     private var childShort: String?, childVersion: String?
@@ -195,9 +199,11 @@ final class Appcast: NSObject, XMLParserDelegate {
         let n = qName ?? name
         switch n {
         case "item":
-            inItem = true; encURL = nil; encShort = nil; encVersion = nil
+            inItem = true; inDeltas = false; encURL = nil; encShort = nil; encVersion = nil
             childShort = nil; childVersion = nil
-        case "enclosure":
+        case "sparkle:deltas":
+            inDeltas = true
+        case "enclosure" where !inDeltas:
             encURL = attrs["url"]
             encShort = attrs["sparkle:shortVersionString"]
             encVersion = attrs["sparkle:version"]
@@ -218,6 +224,7 @@ final class Appcast: NSObject, XMLParserDelegate {
                 qualifiedName qName: String?) {
         let n = qName ?? name
         if n == "sparkle:shortVersionString" || n == "sparkle:version" { capturing = nil; return }
+        if n == "sparkle:deltas" { inDeltas = false; return }
         guard n == "item" else { return }
         inItem = false
         let ver = childShort ?? childVersion ?? encShort ?? encVersion
