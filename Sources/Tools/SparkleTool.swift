@@ -119,13 +119,13 @@ struct SparkleTool: Tool {
                 ctx.line("  ✗ mount failed"); return false
             }
             defer { _ = Shell.capture(["hdiutil", "detach", vol, "-quiet"]) }
-            guard let app = findApp(in: vol, maxdepth: 2) else { ctx.line("  ✗ no .app in DMG"); return false }
+            guard let app = Self.findApp(in: vol, maxdepth: 2) else { ctx.line("  ✗ no .app in DMG"); return false }
             return replaceApp(from: app, newVersion: newVersion, ctx: ctx)
 
         case "zip":
             let ex = "\(tmp)/x"
             if Shell.capture(["unzip", "-q", pkg, "-d", ex]).status != 0 { ctx.line("  ✗ unzip failed"); return false }
-            guard let app = findApp(in: ex, maxdepth: 3) else { ctx.line("  ✗ no .app in ZIP"); return false }
+            guard let app = Self.findApp(in: ex, maxdepth: 3) else { ctx.line("  ✗ no .app in ZIP"); return false }
             return replaceApp(from: app, newVersion: newVersion, ctx: ctx)
 
         case "pkg":
@@ -139,8 +139,18 @@ struct SparkleTool: Tool {
         }
     }
 
-    private func findApp(in dir: String, maxdepth: Int) -> String? {
-        let r = Shell.capture(["find", dir, "-maxdepth", "\(maxdepth)", "-name", "*.app"])
+    /// First real app bundle in an unpacked archive or mounted image.
+    ///
+    /// Zips made on a Mac can carry a __MACOSX folder that mirrors the archive:
+    /// "._Foo.app" (a small metadata file) and even a "Foo.app" folder without an
+    /// app in it. find returns entries in no particular order, so either could
+    /// come first — "._AppCleaner.app" was copied to /Applications and reported
+    /// as a successful update. Found bundles are pruned too, so a helper app
+    /// inside one is never mistaken for the app itself.
+    static func findApp(in dir: String, maxdepth: Int) -> String? {
+        let r = Shell.capture(["find", dir, "-maxdepth", "\(maxdepth)",
+                               "(", "-name", "__MACOSX", "-o", "-name", "._*", ")", "-prune",
+                               "-o", "-type", "d", "-name", "*.app", "-print", "-prune"])
         return r.out.split(separator: "\n").first.map(String.init)
     }
 
