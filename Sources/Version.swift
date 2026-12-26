@@ -19,13 +19,18 @@ enum Version {
     /// `sort -V`-style comparison: split each string into alternating digit and
     /// non-digit runs, compare run-by-run (digits numerically, others by ASCII).
     /// Returns 1 if a > b, -1 if a < b, 0 if equal.
+    ///
+    /// One deliberate difference from `sort -V`: trailing ".0" parts carry no
+    /// meaning, so 3.7 equals 3.7.0. An app and its cask often disagree on
+    /// whether to write them, and that is not a different version.
     static func sortV(_ a: String, _ b: String) -> Int {
         if a == b { return 0 }
         let ra = runs(a), rb = runs(b)
         let n = max(ra.count, rb.count)
         for i in 0..<n {
-            if i >= ra.count { return -1 }   // a ran out → shorter sorts first
-            if i >= rb.count { return 1 }
+            // One ran out → shorter sorts first, unless only zeros are left.
+            if i >= ra.count { return isZeroTail(rb[i...]) ? 0 : -1 }
+            if i >= rb.count { return isZeroTail(ra[i...]) ? 0 : 1 }
             let x = ra[i], y = rb[i]
             switch (x, y) {
             case let (.num(p), .num(q)):
@@ -37,6 +42,11 @@ enum Version {
             }
         }
         return 0
+    }
+
+    /// Is this remainder nothing but ".0" parts?
+    private static func isZeroTail(_ rest: ArraySlice<Run>) -> Bool {
+        rest.allSatisfy { $0 == .str(".") || $0 == .num(0) }
     }
 
     private enum Run: Equatable { case num(Int), str(String) }
