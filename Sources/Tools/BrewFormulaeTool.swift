@@ -12,23 +12,14 @@ struct BrewFormulaeTool: Tool {
         _ = await ctx.capture(["brew", "update"])
         // --verbose adds the version delta: "name (cur) < latest".
         let r = await ctx.capture(["brew", "outdated", "--formula", "--verbose"])
-        let items = r.output.split(separator: "\n")
-            .map { String($0).trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-            .map { line -> UpdateItem in
-                let fields = line.split(separator: " ").map(String.init)
-                let name = fields.first ?? line
-                var cur: String?
-                if fields.count >= 2, fields[1].hasPrefix("("), fields[1].hasSuffix(")") {
-                    cur = String(fields[1].dropFirst().dropLast())
-                }
-                var latest: String?
-                if let op = fields.firstIndex(where: { $0 == "<" || $0 == "!=" || $0 == ">" }),
-                   op + 1 < fields.count {
-                    latest = fields[op + 1]
-                }
-                return UpdateItem(name, current: cur, latest: latest)
-            }
+        let (items, noise) = Self.parseOutdated(r.output)
+        // Don't swallow it: brew may be reporting a real problem with a tap, it
+        // just isn't a package.
+        if !noise.isEmpty {
+            ctx.line("")
+            ctx.line("ℹ brew printed a message that isn't a package (ignored here):")
+            for n in noise.prefix(4) { ctx.line("   \(n)") }
+        }
         // Hide Tier 3 / no-bottle formulae (e.g. xcodes) — they need an
         // explicit `--build-from-source`, not a routine upgrade. They'd
         // otherwise show as "outdated" forever, since brew upgrade silently
@@ -36,6 +27,46 @@ struct BrewFormulaeTool: Tool {
         let noBottle = await tier3NoBottle(items.map { $0.name }, ctx: ctx)
         let visible = items.filter { !noBottle.contains($0.name) }
         return .from(visible)
+    }
+
+    /// Split `brew outdated --formula --verbose` into updates and other messages.
+    ///
+    /// ProcessRunner merges stderr into stdout, so brew's own chatter lands
+    /// between the packages. Taking the first word of every line listed two
+    /// "==>" status lines as formulae, and the upgrade then ran
+    /// `brew upgrade --formula '==>'`. A package line is always
+    /// "name (installed) < latest"; anything else is not a package.
+    /// "==>" lines are progress rather than problems, so they are dropped
+    /// instead of being returned as messages.
+    static func parseOutdated(_ output: String) -> (items: [UpdateItem], messages: [String]) {
+        var items: [UpdateItem] = []
+        var messages: [String] = []
+        for raw in output.split(separator: "\n") {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("==>") { continue }
+            let fields = line.split(separator: " ").map(String.init)
+            guard fields.count >= 2, isFormulaName(fields[0]), fields[1].hasPrefix("(") else {
+                messages.append(line)
+                continue
+            }
+            var cur: String?
+            if fields[1].hasSuffix(")") { cur = String(fields[1].dropFirst().dropLast()) }
+            var latest: String?
+            if let op = fields.firstIndex(where: { $0 == "<" || $0 == "!=" || $0 == ">" }),
+               op + 1 < fields.count {
+                latest = fields[op + 1]
+            }
+            items.append(UpdateItem(fields[0], current: cur, latest: latest))
+        }
+        return (items, messages)
+    }
+
+    /// A formula name, optionally tap-qualified ("user/tap/name").
+    private static let formulaNamePattern = try! NSRegularExpression(
+        pattern: "^[A-Za-z0-9][A-Za-z0-9@._+-]*(/[A-Za-z0-9][A-Za-z0-9@._+-]*){0,2}$")
+
+    static func isFormulaName(_ s: String) -> Bool {
+        formulaNamePattern.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil
     }
 
     var supportsTargetedInstall: Bool { true }
@@ -93,7 +124,7 @@ struct BrewFormulaeTool: Tool {
         var stillOutdated: [String] = after.output
             .split(separator: "\n")
             .map { String($0).trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+            .filter { Self.isFormulaName($0) }
         // On a targeted run, formulae we deliberately left alone are still
         // outdated by design — they're not failures of this run.
         if !names.isEmpty {
